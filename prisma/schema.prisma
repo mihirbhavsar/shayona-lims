@@ -1,0 +1,1161 @@
+// ─────────────────────────────────────────────────────────────────
+// Shayona LIMS — Prisma Schema
+// Postgres (Vercel Postgres / Neon / Supabase compatible)
+// ─────────────────────────────────────────────────────────────────
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ───────────────────────────────
+// ACCESS CONTROL (RBAC)
+// ───────────────────────────────
+
+enum RoleName {
+  SYSTEM_ADMIN
+  LAB_TECHNOLOGIST
+  PATHOLOGIST
+  FRONT_DESK
+  SAMPLE_COLLECTOR
+}
+
+model Role {
+  id          String       @id @default(cuid())
+  name        RoleName     @unique
+  displayName String
+  description String?
+  permissions Permission[]
+  users       User[]
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  @@map("roles")
+}
+
+// Module-level CRUD permission grid used to render/enforce role master screen
+model Permission {
+  id       String  @id @default(cuid())
+  roleId   String
+  role     Role    @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  module   String // e.g. "patients", "sample_registration", "result_entry"
+  canView  Boolean @default(false)
+  canAdd   Boolean @default(false)
+  canEdit  Boolean @default(false)
+  canDelete Boolean @default(false)
+  canApprove Boolean @default(false)
+
+  @@unique([roleId, module])
+  @@map("permissions")
+}
+
+model User {
+  id            String    @id @default(cuid())
+  username      String    @unique
+  email         String    @unique
+  passwordHash  String
+  fullName      String
+  phone         String?
+  roleId        String
+  role          Role      @relation(fields: [roleId], references: [id])
+  branchId      String?
+  branch        Branch?   @relation(fields: [branchId], references: [id])
+  employeeId    String?   @unique
+  employee      Employee? @relation(fields: [employeeId], references: [id])
+  isActive      Boolean   @default(true)
+  lastLoginAt   DateTime?
+  mustResetPassword Boolean @default(false)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  auditLogs        AuditLog[]
+  registeredOrders Order[]        @relation("RegisteredBy")
+  collectedSamples Sample[]       @relation("CollectedBy")
+  accessionedSamples Sample[]     @relation("AccessionedBy")
+  enteredResults   TestResult[]   @relation("ResultEnteredBy")
+  verifiedResults  TestResult[]   @relation("ResultVerifiedBy")
+  authorizedOrders SampleAuthorization[] @relation("AuthorizedBy")
+
+  @@map("users")
+}
+
+// ───────────────────────────────
+// AUDIT TRAIL (GxP / 21 CFR Part 11 style)
+// ───────────────────────────────
+
+enum AuditAction {
+  CREATE
+  UPDATE
+  DELETE
+  LOGIN
+  LOGOUT
+  APPROVE
+  REJECT
+  SIGN_OFF
+  PRINT
+  EXPORT
+}
+
+model AuditLog {
+  id            String      @id @default(cuid())
+  userId        String?
+  user          User?       @relation(fields: [userId], references: [id])
+  action        AuditAction
+  entityType    String // e.g. "Patient", "TestResult", "SampleRegistration"
+  entityId      String?
+  previousValue Json?
+  newValue      Json?
+  reason        String? // required comment for critical/panic edits, deletions, etc.
+  ipAddress     String?
+  createdAt     DateTime    @default(now())
+
+  @@index([entityType, entityId])
+  @@index([userId])
+  @@map("audit_logs")
+}
+
+// ───────────────────────────────
+// GEOGRAPHY MASTERS
+// ───────────────────────────────
+
+model Country {
+  id            String   @id @default(cuid())
+  code          String?  @unique
+  name          String   @unique
+  isoCode       String?  @unique
+  phoneCode     String?
+  currencyCode  String?
+  currencySymbol String?
+  nationality   String?
+  isActive      Boolean  @default(true)
+  states        State[]
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@map("countries")
+}
+
+model State {
+  id          String   @id @default(cuid())
+  name        String
+  code        String?
+  stateType   String?
+  capitalCity String?
+  countryId   String
+  country     Country  @relation(fields: [countryId], references: [id])
+  isActive    Boolean  @default(true)
+  cities      City[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([name, countryId])
+  @@map("states")
+}
+
+model City {
+  id         String   @id @default(cuid())
+  name       String
+  code       String?
+  cityType   String?
+  pinCode    String?
+  stdCode    String?
+  population Int?
+  stateId    String
+  state      State    @relation(fields: [stateId], references: [id])
+  isActive   Boolean  @default(true)
+  areas      Area[]
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@unique([name, stateId])
+  @@map("cities")
+}
+
+model Area {
+  id        String   @id @default(cuid())
+  name      String
+  code      String?
+  pinCode   String?
+  landmark  String?
+  cityId    String
+  city      City     @relation(fields: [cityId], references: [id])
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([name, cityId])
+  @@map("areas")
+}
+
+// ───────────────────────────────
+// ORGANIZATION MASTERS
+// ───────────────────────────────
+
+model Branch {
+  id          String   @id @default(cuid())
+  code        String   @unique
+  name        String
+  address     String?
+  cityName    String?
+  phone       String?
+  email       String?
+  isHeadOffice Boolean @default(false)
+  isActive    Boolean  @default(true)
+  users       User[]
+  patients    Patient[]
+  orders      Order[]
+  employees   Employee[]
+  phlebotomists Phlebotomist[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("branches")
+}
+
+model Department {
+  id              String      @id @default(cuid())
+  code            String      @unique
+  name            String
+  shortName       String?
+  categoryId      String?
+  category        Category?   @relation(fields: [categoryId], references: [id])
+  headOfDeptId    String?
+  parentDeptId    String?
+  location        String?
+  extensionNumber String?
+  email           String?
+  allowTestEntry  Boolean     @default(true)
+  requireApproval Boolean     @default(false)
+  description     String?
+  isActive        Boolean     @default(true)
+  employees       Employee[]
+  instruments     Instrument[]
+  testGroups      TestGroup[]
+  panels          Panel[]
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  @@map("departments")
+}
+
+model Category {
+  id            String       @id @default(cuid())
+  code          String?      @unique
+  name          String       @unique
+  type          String? // e.g. test category grouping
+  parentId      String?
+  colorCode     String?
+  displayOrder  Int          @default(0)
+  allowGrouping Boolean      @default(false)
+  showInReport  Boolean      @default(true)
+  description   String?
+  isActive      Boolean      @default(true)
+  tests         Test[]
+  departments   Department[]
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  @@map("categories")
+}
+
+// ───────────────────────────────
+// PEOPLE & DOCTORS
+// ───────────────────────────────
+
+model Title {
+  id          String  @id @default(cuid())
+  name        String  @unique // Mr., Mrs., Dr., etc.
+  gender      String?
+  description String?
+  isActive    Boolean @default(true)
+
+  @@map("titles")
+}
+
+model Degree {
+  id          String   @id @default(cuid())
+  code        String?  @unique
+  name        String   @unique // MBBS, MD, DNB, etc.
+  degreeType  String?
+  description String?
+  isActive    Boolean  @default(true)
+  doctors     Doctor[]
+
+  @@map("degrees")
+}
+
+model Doctor {
+  id                  String   @id @default(cuid())
+  code                String   @unique
+  title               String?
+  firstName           String
+  lastName            String?
+  degreeId            String?
+  degree              Degree?  @relation(fields: [degreeId], references: [id])
+  specialization      String?
+  regNumber           String?
+  regCouncil          String?
+  phone               String?
+  email               String?
+  address             String?
+  clinicName          String?
+  signatureUrl        String?
+  commissionPct       Decimal? @db.Decimal(5, 2)
+  isConsultant        Boolean  @default(false)
+  isPathologist       Boolean  @default(false)
+  isActive            Boolean  @default(true)
+  orders              Order[]
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  @@map("doctors")
+}
+
+model ReferredBy {
+  id             String    @id @default(cuid())
+  code           String?   @unique
+  name           String
+  type           String? // Doctor / Hospital / Corporate / Self / Camp
+  contactPerson  String?
+  phone          String?
+  email          String?
+  address        String?
+  commissionPct  Decimal?  @db.Decimal(5, 2)
+  validFrom      DateTime?
+  validTo        DateTime?
+  isActive       Boolean   @default(true)
+  orders         Order[]
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@map("referred_by")
+}
+
+model Employee {
+  id              String      @id @default(cuid())
+  code            String      @unique
+  title           String?
+  firstName       String
+  lastName        String?
+  dateOfBirth     DateTime?
+  gender          String?
+  phone           String?
+  email           String?
+  address         String?
+  cityName        String?
+  stateName       String?
+  pinCode         String?
+  bloodGroup      String?
+  departmentId    String?
+  department      Department? @relation(fields: [departmentId], references: [id])
+  designation     String?
+  branchId        String?
+  branch          Branch?     @relation(fields: [branchId], references: [id])
+  reportingManagerId String?
+  dateOfJoining   DateTime?
+  employeeType    String?
+  qualification   String?
+  experienceYears Decimal?    @db.Decimal(4, 1)
+  panNumber       String?
+  aadharNumber    String?
+  profilePhotoUrl String?
+  signatureUrl    String?
+  resumeUrl       String?
+  idProofUrl      String?
+  addressProofUrl String?
+  isActive        Boolean     @default(true)
+  user            User?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  @@map("employees")
+}
+
+model Phlebotomist {
+  id                  String    @id @default(cuid())
+  code                String    @unique
+  employeeId          String?
+  fullName            String
+  phone               String?
+  email               String?
+  branchId            String?
+  branch              Branch?   @relation(fields: [branchId], references: [id])
+  vehicleNumber       String?
+  certification       String?
+  certificationBody   String?
+  certificationDate   DateTime?
+  certificationExpiry DateTime?
+  trainingCompleted   DateTime?
+  experienceYears     Decimal?  @db.Decimal(4, 1)
+  shiftTiming         String?
+  collectionArea      String?
+  zone                String?
+  maxDailyCollections Int?
+  emergencyContact    String?
+  bloodGroup          String?
+  specialSkills       String?
+  notes               String?
+  isActive            Boolean   @default(true)
+  samples             Sample[]
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  @@map("phlebotomists")
+}
+
+// ───────────────────────────────
+// TESTING & LAB OPERATIONS MASTERS
+// ───────────────────────────────
+
+model Specimen {
+  id                  String   @id @default(cuid())
+  code                String   @unique
+  name                String // Blood, Urine, Serum, Plasma...
+  shortName           String?
+  specimenType        String?
+  containerType       String?
+  color               String? // tube cap color for UI badges
+  volumeRequiredMl     Decimal? @db.Decimal(8, 2)
+  minVolumeMl          Decimal? @db.Decimal(8, 2)
+  maxVolumeMl          Decimal? @db.Decimal(8, 2)
+  description          String?
+  barcodePrefix        String?
+  barcodeSuffix        String?
+  barcodeFormat        String?
+  nameToBePrinted      String?
+  printNameInReport    Boolean  @default(true)
+  orderOfDraw          Int?
+  barcodeType          String?
+  labelSize            String?
+  autoPrintLabel       Boolean  @default(false)
+  labelInstructions    String?
+  centrifugationRequired Boolean @default(false)
+  centrifugationTimeMin Int?
+  centrifugationSpeedRpm Int?
+  storageTemperature   String?
+  stabilityDuration    String?
+  stabilityAtRoomTemp  String?
+  collectionInstructions String?
+  specialHandling      String?
+  rejectCriteria       String?
+  requiresFasting      Boolean  @default(false)
+  fastingHours         Int?
+  requiresTiming       Boolean  @default(false)
+  hazardousMaterial    Boolean  @default(false)
+  biohazardLevel       String?
+  isActive             Boolean  @default(true)
+  tests                Test[]
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  @@map("specimens")
+}
+
+model Unit {
+  id                String          @id @default(cuid())
+  code              String?         @unique
+  name              String          @unique // mg/dL, g/dL, IU/L...
+  symbol            String?
+  alternateSymbol   String?
+  category          String?
+  siUnit            String?
+  conversionFactor  Decimal?        @db.Decimal(18, 8)
+  conversionFormula String?
+  decimalPlaces     Int             @default(2)
+  prefix            String?
+  suffix            String?
+  description       String?
+  usageExample      String?
+  isActive          Boolean         @default(true)
+  parameters        TestParameter[]
+
+  @@map("units")
+}
+
+model TestingMethod {
+  id                  String   @id @default(cuid())
+  code                String?  @unique
+  name                String   @unique // ELISA, CLIA, Colorimetric...
+  shortName           String?
+  category            String?
+  methodType          String?
+  principle           String?
+  technology          String?
+  equipmentRequired   String?
+  reagentsRequired    String?
+  calibrationRequired Boolean  @default(false)
+  qcFrequency         String?
+  sampleStability     String?
+  turnaroundTime      String?
+  precisionCV         String?
+  sensitivity         String?
+  specificity         String?
+  referenceRange      String?
+  interferingSubstances String?
+  limitations         String?
+  validationStatus    String?
+  isActive            Boolean  @default(true)
+  tests               Test[]
+
+  @@map("testing_methods")
+}
+
+model Instrument {
+  id                String       @id @default(cuid())
+  code              String       @unique
+  name              String
+  manufacturer      String?
+  model             String?
+  serialNumber      String?
+  departmentId      String?
+  department        Department?  @relation(fields: [departmentId], references: [id])
+  location          String?
+  installationDate  DateTime?
+  warrantyExpiry    DateTime?
+  assetNumber       String?
+  purchaseCost      Decimal?     @db.Decimal(12, 2)
+  vendor            String?
+  description       String?
+  interfaceProtocol String? // ASTM, HL7, LIS2-A2
+  interfaceType     String?
+  connectionType    String?
+  ipAddress         String?
+  port              String?
+  baudRate          String?
+  dataBits          String?
+  softwareVersion   String?
+  firmwareVersion   String?
+  throughputPerHour Int?
+  reagentCapacity   String?
+  sampleCapacity    String?
+  maintenanceType   String?
+  maintenanceFrequencyDays Int?
+  lastMaintenance   DateTime?
+  nextMaintenance   DateTime?
+  serviceEngineer   String?
+  serviceContact    String?
+  maintenanceNotes  String?
+  calibrationType   String?
+  calibrationFrequencyDays Int?
+  lastCalibration   DateTime?
+  nextCalibration   DateTime?
+  calibratorLot     String?
+  calibratorExpiry  DateTime?
+  alertBeforeDays   Int?
+  isActive          Boolean      @default(true)
+  tests             Test[]
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+
+  @@map("instruments")
+}
+
+model NablMaster {
+  id                  String    @id @default(cuid())
+  certificateNumber   String    @unique
+  scopeCode           String?
+  testCode            String?
+  parameterName       String
+  departmentId        String?
+  testingMethodName   String?
+  principle           String?
+  issueDate           DateTime?
+  expiryDate          DateTime?
+  lastAuditDate       DateTime?
+  nextAuditDate       DateTime?
+  scopeDescription    String?
+  alertBeforeDays     Int?
+  rangeTested         String?
+  uncertaintyPct      String?
+  cmcBest             String?
+  calibrationFrequency String?
+  accreditedRangeLow  Decimal?  @db.Decimal(12, 4)
+  accreditedRangeHigh Decimal?  @db.Decimal(12, 4)
+  validationReportUrl String?
+  nablCertificateUrl  String?
+  scopeDocumentUrl    String?
+  auditReportUrl      String?
+  isActive            Boolean   @default(true)
+
+  @@map("nabl_master")
+}
+
+model TestGroup {
+  id                     String   @id @default(cuid())
+  code                   String   @unique
+  name                   String
+  shortName              String?
+  departmentId           String?
+  department             Department? @relation(fields: [departmentId], references: [id])
+  category               String?
+  groupType              String?
+  individualPrice        Decimal? @db.Decimal(10, 2)
+  groupPrice             Decimal  @db.Decimal(10, 2)
+  discountPct            Decimal? @db.Decimal(5, 2)
+  description            String?
+  clinicalUse            String?
+  primarySpecimenId      String?
+  totalVolumeRequired    String?
+  collectionInstructions String?
+  specimenHandling       String?
+  requiresFasting        Boolean  @default(false)
+  fastingHours           Int?
+  isActive               Boolean  @default(true)
+  tests                  Test[]
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  @@map("test_groups")
+}
+
+model Panel {
+  id               String      @id @default(cuid())
+  code             String      @unique
+  name             String // e.g. "Full Body Checkup"
+  shortName        String?
+  panelType        String?
+  targetAudience   String?
+  departmentId     String?
+  department       Department? @relation(fields: [departmentId], references: [id])
+  price            Decimal     @db.Decimal(10, 2)
+  discountPct      Decimal?    @db.Decimal(5, 2)
+  barcodeText      String?
+  description      String?
+  gender           String?     @default("BOTH")
+  tatRegular       String?
+  tatStat          String?
+  statChargeAmount Decimal?    @db.Decimal(10, 2)
+  statAvailable    Boolean     @default(false)
+  homeCollection   Boolean     @default(true)
+  isPopular        Boolean     @default(false)
+  packageImageUrl  String?
+  isActive         Boolean     @default(true)
+  tests            PanelTest[]
+  orderItems       OrderItem[]
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+
+  @@map("panels")
+}
+
+model PanelTest {
+  id      String @id @default(cuid())
+  panelId String
+  panel   Panel  @relation(fields: [panelId], references: [id], onDelete: Cascade)
+  testId  String
+  test    Test   @relation(fields: [testId], references: [id])
+
+  @@unique([panelId, testId])
+  @@map("panel_tests")
+}
+
+model Test {
+  id              String          @id @default(cuid())
+  code            String          @unique
+  name            String
+  shortName       String?
+  printName       String?
+  categoryId      String?
+  category        Category?       @relation(fields: [categoryId], references: [id])
+  testGroupId     String?
+  testGroup       TestGroup?      @relation(fields: [testGroupId], references: [id])
+  specimenId      String?
+  specimen        Specimen?       @relation(fields: [specimenId], references: [id])
+  methodId        String?
+  method          TestingMethod?  @relation(fields: [methodId], references: [id])
+  instrumentId    String?
+  instrument      Instrument?     @relation(fields: [instrumentId], references: [id])
+  branchId        String?
+  sampleVolume    String?
+  price            Decimal         @db.Decimal(10, 2)
+  outsourcePrice   Decimal?        @db.Decimal(10, 2)
+  urgentPrice      Decimal?        @db.Decimal(10, 2)
+  homeCollectionPrice Decimal?     @db.Decimal(10, 2)
+  tatHours         Int             @default(24) // turnaround time
+  urgentTatHours   Int?
+  resultType       String?         // Numeric, Alphanumeric, Both
+  decimalPlaces    Int             @default(2)
+  defaultValue     String?
+  autoCalcFormula  String?
+  alphanumericValues String?
+  abnormalValues   String?
+  channel          Int?
+  enableDeltaCheck Boolean         @default(false)
+  deltaPctThreshold Decimal?       @db.Decimal(6, 2)
+  deltaAbsThreshold Decimal?       @db.Decimal(12, 4)
+  deltaCheckPeriodDays Int?
+  interpretationForReport String?
+  clinicalDescription String?
+  patientInstructions String?
+  sendSms          Boolean         @default(false)
+  smsTemplate      String?
+  sendEmail        Boolean         @default(false)
+  emailSubject     String?
+  displayOrder     Int             @default(0)
+  printSequence    Int             @default(0)
+  reportFormat     String?         // Numeric, Text, Culture, etc.
+  isPanicEnabled   Boolean         @default(false)
+  isAvailable      Boolean         @default(true)
+  isActive         Boolean         @default(true)
+  parameters       TestParameter[]
+  panels           PanelTest[]
+  orderItems       OrderItem[]
+  results          TestResult[]
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  @@map("tests")
+}
+
+// Reference ranges are age/gender specific — modeled as separate rows per test parameter
+model TestParameter {
+  id            String          @id @default(cuid())
+  testId        String
+  test          Test            @relation(fields: [testId], references: [id], onDelete: Cascade)
+  name          String // e.g. "Hemoglobin"
+  code          String?
+  unitId        String?
+  unit          Unit?           @relation(fields: [unitId], references: [id])
+  displayOrder  Int             @default(0)
+  decimalPlaces Int             @default(2)
+  isActive      Boolean         @default(true)
+  referenceRanges ReferenceRange[]
+  resultValues  ResultValue[]
+
+  @@map("test_parameters")
+}
+
+enum Gender {
+  MALE
+  FEMALE
+  OTHER
+  ANY
+}
+
+model ReferenceRange {
+  id              String        @id @default(cuid())
+  testParameterId String
+  testParameter   TestParameter @relation(fields: [testParameterId], references: [id], onDelete: Cascade)
+  gender          Gender        @default(ANY)
+  ageMinYears     Int           @default(0)
+  ageMaxYears     Int           @default(120)
+  lowValue        Decimal?      @db.Decimal(12, 4)
+  highValue       Decimal?      @db.Decimal(12, 4)
+  panicLow        Decimal?      @db.Decimal(12, 4)
+  panicHigh       Decimal?      @db.Decimal(12, 4)
+  textRange       String? // for non-numeric parameters, e.g. "Non-Reactive"
+
+  @@map("reference_ranges")
+}
+
+// ───────────────────────────────
+// FINANCIAL MASTERS
+// ───────────────────────────────
+
+model PaymentMode {
+  id       String  @id @default(cuid())
+  name     String  @unique // Cash, Card, UPI, Insurance...
+  isActive Boolean @default(true)
+  payments Payment[]
+
+  @@map("payment_modes")
+}
+
+model Bank {
+  id              String   @id @default(cuid())
+  code            String?  @unique
+  name            String
+  branch          String?
+  branchAddress   String?
+  ifscCode        String?
+  micrCode        String?
+  swiftCode       String?
+  accountNumber   String?
+  accountName     String?
+  accountType     String?
+  contactPerson   String?
+  contactNumber   String?
+  email           String?
+  openingBalance  Decimal? @db.Decimal(14, 2)
+  paymentGateway  String?
+  merchantId      String?
+  allowOnlinePayment Boolean @default(false)
+  isPrimaryAccount   Boolean @default(false)
+  isActive        Boolean  @default(true)
+
+  @@map("banks")
+}
+
+model B2BClassification {
+  id              String      @id @default(cuid())
+  code            String?     @unique
+  name            String      @unique // Corporate, Hospital, Insurance TPA...
+  shortName       String?
+  classificationType String?
+  parentId        String?
+  defaultDiscountPct Decimal  @default(0) @db.Decimal(5, 2)
+  minDiscountPct  Decimal?    @db.Decimal(5, 2)
+  maxDiscountPct  Decimal?    @db.Decimal(5, 2)
+  creditDays      Int?
+  creditLimit     Decimal?    @db.Decimal(14, 2)
+  paymentTerms    String?
+  billingFrequency String?
+  priorityLevel   String?
+  allowCredit     Boolean     @default(false)
+  autoApproveTests Boolean    @default(false)
+  requireApproval Boolean     @default(false)
+  sendInvoiceAuto Boolean     @default(false)
+  description     String?
+  specialTerms    String?
+  isActive        Boolean     @default(true)
+  clients         B2BClient[]
+
+  @@map("b2b_classifications")
+}
+
+model B2BClient {
+  id                String             @id @default(cuid())
+  code              String             @unique
+  name              String
+  classificationId  String?
+  classification    B2BClassification? @relation(fields: [classificationId], references: [id])
+  contactPerson     String?
+  phone             String?
+  email             String?
+  creditLimit       Decimal?           @db.Decimal(12, 2)
+  isActive          Boolean            @default(true)
+  orders            Order[]
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+
+  @@map("b2b_clients")
+}
+
+model B2CProfile {
+  id         String   @id @default(cuid())
+  name       String   @unique // walk-in profile tiers, e.g. "Standard", "Senior Citizen"
+  discountPct Decimal @default(0) @db.Decimal(5, 2)
+  isActive   Boolean  @default(true)
+
+  @@map("b2c_profiles")
+}
+
+// ───────────────────────────────
+// COMMUNICATION MASTERS
+// ───────────────────────────────
+
+model SmsConfig {
+  id         String  @id @default(cuid())
+  provider   String
+  apiKey     String?
+  senderId   String?
+  isActive   Boolean @default(true)
+  templates  MessageTemplate[]
+
+  @@map("sms_config")
+}
+
+model EmailConfig {
+  id        String   @id @default(cuid())
+  smtpHost  String?
+  smtpPort  Int?
+  fromEmail String?
+  isActive  Boolean  @default(true)
+
+  @@map("email_config")
+}
+
+model WhatsAppConfig {
+  id         String  @id @default(cuid())
+  provider   String
+  apiKey     String?
+  businessNumber String?
+  isActive   Boolean @default(true)
+}
+
+model MessageTemplate {
+  id          String     @id @default(cuid())
+  channel     String // SMS, EMAIL, WHATSAPP
+  event       String // ORDER_CREATED, REPORT_READY, PANIC_VALUE...
+  body        String
+  smsConfigId String?
+  smsConfig   SmsConfig? @relation(fields: [smsConfigId], references: [id])
+  isActive    Boolean    @default(true)
+
+  @@map("message_templates")
+}
+
+// ───────────────────────────────
+// BARCODE & PRINT
+// ───────────────────────────────
+
+model BarcodeConfig {
+  id         String  @id @default(cuid())
+  prefix     String  @default("SH")
+  startingSeq Int    @default(100000)
+  labelWidthMm Int   @default(50)
+  labelHeightMm Int  @default(25)
+  isActive   Boolean @default(true)
+}
+
+model ReportTemplate {
+  id         String   @id @default(cuid())
+  name       String
+  branchId   String?
+  headerHtml String?
+  footerHtml String?
+  logoUrl    String?
+  isDefault  Boolean  @default(false)
+  isActive   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@map("report_templates")
+}
+
+// ───────────────────────────────
+// PATIENT MANAGEMENT
+// ───────────────────────────────
+
+model Patient {
+  id           String    @id @default(cuid())
+  patientCode  String    @unique // auto-generated unique Patient ID
+  titleName    String?
+  firstName    String
+  lastName     String?
+  gender       Gender
+  dateOfBirth  DateTime?
+  ageYears     Int?
+  phone        String?
+  email        String?
+  address      String?
+  areaName     String?
+  cityName     String?
+  branchId     String?
+  branch       Branch?   @relation(fields: [branchId], references: [id])
+  emergencyContact String?
+  isActive     Boolean   @default(true)
+  orders       Order[]
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([phone])
+  @@map("patients")
+}
+
+// ───────────────────────────────
+// ORDER / SAMPLE REGISTRATION
+// ───────────────────────────────
+
+enum OrderStatus {
+  REGISTERED
+  SAMPLE_COLLECTED
+  ACCESSIONED
+  IN_PROCESS
+  RESULT_ENTERED
+  AUTHORIZED
+  REPORT_DISPATCHED
+  CANCELLED
+}
+
+model Order {
+  id             String       @id @default(cuid())
+  orderNumber    String       @unique
+  patientId      String
+  patient        Patient      @relation(fields: [patientId], references: [id])
+  branchId       String
+  branch         Branch       @relation(fields: [branchId], references: [id])
+  doctorId       String?
+  doctor         Doctor?      @relation(fields: [doctorId], references: [id])
+  referredById   String?
+  referredBy     ReferredBy?  @relation(fields: [referredById], references: [id])
+  b2bClientId    String?
+  b2bClient      B2BClient?   @relation(fields: [b2bClientId], references: [id])
+  status         OrderStatus  @default(REGISTERED)
+  registeredById String
+  registeredBy   User         @relation("RegisteredBy", fields: [registeredById], references: [id])
+  isUrgent       Boolean      @default(false)
+  totalAmount    Decimal      @db.Decimal(12, 2)
+  discountAmount Decimal      @default(0) @db.Decimal(12, 2)
+  paidAmount     Decimal      @default(0) @db.Decimal(12, 2)
+  items          OrderItem[]
+  samples        Sample[]
+  payments       Payment[]
+  authorization  SampleAuthorization?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@map("orders")
+}
+
+model OrderItem {
+  id       String  @id @default(cuid())
+  orderId  String
+  order    Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  testId   String?
+  test     Test?   @relation(fields: [testId], references: [id])
+  panelId  String?
+  panel    Panel?  @relation(fields: [panelId], references: [id])
+  price    Decimal @db.Decimal(10, 2)
+
+  @@map("order_items")
+}
+
+model Payment {
+  id            String      @id @default(cuid())
+  orderId       String
+  order         Order       @relation(fields: [orderId], references: [id])
+  amount        Decimal     @db.Decimal(12, 2)
+  paymentModeId String
+  paymentMode   PaymentMode @relation(fields: [paymentModeId], references: [id])
+  referenceNumber String?
+  paidAt        DateTime    @default(now())
+
+  @@map("payments")
+}
+
+// ───────────────────────────────
+// SAMPLE LIFECYCLE
+// ───────────────────────────────
+
+enum SampleStatus {
+  PENDING_COLLECTION
+  COLLECTED
+  RECEIVED
+  PROCESSING
+  APPROVED
+  REJECTED
+  RERUN
+  ARCHIVED
+}
+
+model Sample {
+  id               String       @id @default(cuid())
+  barcode          String       @unique
+  orderId          String
+  order            Order        @relation(fields: [orderId], references: [id])
+  specimenId       String?
+  status           SampleStatus @default(PENDING_COLLECTION)
+  collectedById    String?
+  collectedBy      User?        @relation("CollectedBy", fields: [collectedById], references: [id])
+  collectedAt      DateTime?
+  phlebotomistId   String?
+  phlebotomist     Phlebotomist? @relation(fields: [phlebotomistId], references: [id])
+  accessionedById  String?
+  accessionedBy    User?        @relation("AccessionedBy", fields: [accessionedById], references: [id])
+  accessionedAt    DateTime?
+  storageLocation  String? // e.g. "Fridge-2 / Rack-A / Slot-14"
+  rejectionReason  String?
+  chainOfCustody   ChainOfCustodyLog[]
+  results          TestResult[]
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  @@map("samples")
+}
+
+model ChainOfCustodyLog {
+  id        String   @id @default(cuid())
+  sampleId  String
+  sample    Sample   @relation(fields: [sampleId], references: [id], onDelete: Cascade)
+  event     String // COLLECTED, RECEIVED_AT_LAB, TRANSFERRED, ALIQUOTED, ARCHIVED, DISPOSED
+  location  String?
+  handledBy String?
+  notes     String?
+  createdAt DateTime @default(now())
+
+  @@map("chain_of_custody_logs")
+}
+
+// ───────────────────────────────
+// RESULT ENTRY (dual-step: tech entry → pathologist sign-off)
+// ───────────────────────────────
+
+enum ResultStatus {
+  PENDING
+  ENTERED
+  VERIFIED
+  REJECTED
+}
+
+model TestResult {
+  id             String       @id @default(cuid())
+  sampleId       String
+  sample         Sample       @relation(fields: [sampleId], references: [id])
+  testId         String
+  test           Test         @relation(fields: [testId], references: [id])
+  status         ResultStatus @default(PENDING)
+  enteredById    String?
+  enteredBy      User?        @relation("ResultEnteredBy", fields: [enteredById], references: [id])
+  enteredAt      DateTime?
+  verifiedById   String?
+  verifiedBy     User?        @relation("ResultVerifiedBy", fields: [verifiedById], references: [id])
+  verifiedAt     DateTime?
+  isLocked       Boolean      @default(false) // concurrent-edit lock during pathologist review
+  lockedById     String?
+  values         ResultValue[]
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@unique([sampleId, testId])
+  @@map("test_results")
+}
+
+enum FlagLevel {
+  NORMAL
+  LOW
+  HIGH
+  PANIC_LOW
+  PANIC_HIGH
+}
+
+model ResultValue {
+  id              String        @id @default(cuid())
+  testResultId    String
+  testResult      TestResult    @relation(fields: [testResultId], references: [id], onDelete: Cascade)
+  testParameterId String
+  testParameter   TestParameter @relation(fields: [testParameterId], references: [id])
+  numericValue    Decimal?      @db.Decimal(12, 4)
+  textValue       String?
+  flag            FlagLevel     @default(NORMAL)
+  panicComment    String? // required comment when flag is PANIC_LOW / PANIC_HIGH
+  instrumentRaw   Json? // raw payload captured from instrument integration, if any
+  enteredAt       DateTime      @default(now())
+
+  @@map("result_values")
+}
+
+// ───────────────────────────────
+// AUTHORIZATION & REPORT DISPATCH
+// ───────────────────────────────
+
+model SampleAuthorization {
+  id             String    @id @default(cuid())
+  orderId        String    @unique
+  order          Order     @relation(fields: [orderId], references: [id])
+  authorizedById String
+  authorizedBy   User      @relation("AuthorizedBy", fields: [authorizedById], references: [id])
+  signatureUrl   String? // e-signature image reference (Vercel Blob)
+  remarks        String?
+  authorizedAt   DateTime  @default(now())
+  reportPrints   ReportPrint[]
+
+  @@map("sample_authorizations")
+}
+
+model ReportPrint {
+  id             String              @id @default(cuid())
+  authorizationId String
+  authorization  SampleAuthorization @relation(fields: [authorizationId], references: [id])
+  pdfUrl         String?
+  dispatchMethod String? // PRINT, EMAIL, SMS, WHATSAPP, PORTAL
+  dispatchedTo   String?
+  printedAt      DateTime            @default(now())
+
+  @@map("report_prints")
+}
